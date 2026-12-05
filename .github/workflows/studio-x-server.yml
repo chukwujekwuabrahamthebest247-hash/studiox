@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       session_minutes:
-        description: 'How long to keep Studio X AI server online (max 360 mins)'
+        description: 'Minutes to keep Studio X AI online (max 360)'
         required: true
         default: '120'
 
@@ -13,24 +13,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: Cache Qwen3-VL-4B Model from Google Drive
+      - name: Cache Qwen3-VL-4B Model
         id: cache-model
         uses: actions/cache@v4
         with:
           path: ./models/qwen3-vl
-                    key: qwen3-vl-4b-1M50gkN6Sgya-Teh3mU9bwuhqqeTJhFv9
+          key: qwen3-vl-4b-1M50gkN6Sgya-Teh3mU9bwuhqqeTJhFv9
 
       - name: Download Qwen3-VL-4B from Google Drive
         if: steps.cache-model.outputs.cache-hit != 'true'
         run: |
           pip install -q gdown
           mkdir -p ./models/qwen3-vl
-                              gdown --folder 1M50gkN6Sgya-Teh3mU9bwuhqqeTJhFv9 -O ./models/qwen3-vl
+          gdown --folder 1M50gkN6Sgya-Teh3mU9bwuhqqeTJhFv9 -O ./models/qwen3-vl
 
-
-
-
-      - name: Build llama-server & install cloudflared
+      - name: Build llama-server and cloudflared
         run: |
           git clone --depth 1 https://github.com /tmp/llama.cpp
           cmake -B /tmp/llama.cpp/build -S /tmp/llama.cpp -DGGML_NATIVE=ON
@@ -38,7 +35,7 @@ jobs:
           wget -q https://github.com -O /usr/local/bin/cloudflared
           chmod +x /usr/local/bin/cloudflared
 
-      - name: Start Studio X API & Print Live Endpoint URL
+      - name: Start Studio X API and Print Live URL
         run: |
           MODEL_FILE=$(find ./models/qwen3-vl -name "*.gguf" ! -iname "*mmproj*" | head -n 1)
           MMPROJ_FILE=$(find ./models/qwen3-vl -iname "*mmproj*.gguf" | head -n 1)
@@ -52,7 +49,7 @@ jobs:
             -t 2 \
             --alias "studio-x-ai" > /tmp/llama.log 2>&1 &
 
-          echo "Waiting for Qwen3-VL-4B to load into RAM..."
+          echo "Loading Qwen3-VL-4B into RAM..."
           for i in $(seq 1 60); do
             if curl -s http://127.0.0 | grep -q "ok"; then
               break
@@ -65,7 +62,7 @@ jobs:
           TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9-]*\.trycloudflare\.com' /tmp/tunnel.log | head -n 1)
 
           echo "======================================================"
-          echo "STUDIO X AI ENDPOINT READY (No Colab Needed):"
+          echo "STUDIO X AI ENDPOINT READY:"
           echo "Base URL: ${TUNNEL_URL}/v1"
           echo "Model:    studio-x-ai"
           echo "======================================================"
