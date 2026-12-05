@@ -8,33 +8,44 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const DEFAULT_MODEL = 'qwen2.5-7b-instruct';
+const DEFAULT_MODEL = process.env.OPENAI_MODEL || 'studio-x-ai';
+
+type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
 
 interface IncomingMessage {
   role: 'user' | 'assistant';
-  content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
+  content: string | ContentPart[];
 }
 
 function buildOpenAIMessages(systemPrompt: string | undefined, messages: IncomingMessage[]) {
-  const formatted: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  const formatted: Array<{
+    role: 'system' | 'user' | 'assistant';
+    content: string | ContentPart[];
+  }> = [];
 
   if (systemPrompt && systemPrompt.trim()) {
     formatted.push({ role: 'system', content: systemPrompt.trim() });
   }
 
   for (const msg of messages) {
-    let textContent = '';
     if (typeof msg.content === 'string') {
-      textContent = msg.content;
+      if (msg.content.trim()) {
+        formatted.push({ role: msg.role, content: msg.content });
+      }
     } else if (Array.isArray(msg.content)) {
-      textContent = msg.content
-        .filter((item) => item.type === 'text' && item.text)
-        .map((item) => item.text)
-        .join('\n');
-    }
-
-    if (textContent.trim()) {
-      formatted.push({ role: msg.role, content: textContent });
+      const parts: ContentPart[] = [];
+      for (const item of msg.content) {
+        if (item.type === 'text' && item.text?.trim()) {
+          parts.push({ type: 'text', text: item.text });
+        } else if (item.type === 'image_url' && item.image_url?.url) {
+          parts.push({ type: 'image_url', image_url: { url: item.image_url.url } });
+        }
+      }
+      if (parts.length > 0) {
+        formatted.push({ role: msg.role, content: parts });
+      }
     }
   }
 
@@ -49,7 +60,7 @@ app.get('/api/gemini/status', (_req, res) => {
     configured: Boolean(process.env.OPENAI_BASE_URL),
     defaultModel: DEFAULT_MODEL,
     models: [
-      { id: 'qwen2.5-7b-instruct', name: 'Qwen 2.5 7B (Colab)', badge: 'Recommended' },
+      { id: DEFAULT_MODEL, name: 'Qwen3-VL 4B (Vision + Code)', badge: 'Active' },
     ],
   });
 });
@@ -90,14 +101,14 @@ app.post('/api/gemini/chat', async (req, res) => {
       body: JSON.stringify({
         model: DEFAULT_MODEL,
         messages: openAIMessages,
-        temperature: typeof temperature === 'number' ? temperature : 0.7,
-        max_tokens: 1024,
+        temperature: typeof temperature === 'number' ? temperature : 0.6,
+        max_tokens: 4096,
       }),
     });
 
     if (!response.ok) {
       const errText = await response.text();
-      res.status(response.status).json({ error: `Colab AI server error (${response.status}): ${errText}` });
+      res.status(response.status).json({ error: `Studio X AI server error (${response.status}): ${errText}` });
       return;
     }
 
@@ -105,13 +116,13 @@ app.post('/api/gemini/chat', async (req, res) => {
     const text = data?.choices?.[0]?.message?.content ?? '';
 
     if (!text.trim()) {
-      res.status(502).json({ error: 'Colab AI model returned an empty response.' });
+      res.status(502).json({ error: 'Studio X AI model returned an empty response.' });
       return;
     }
 
     res.json({ text, model: DEFAULT_MODEL });
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to reach Colab AI server.' });
+    res.status(500).json({ error: err?.message || 'Failed to reach Studio X AI server.' });
   }
 });
 
@@ -143,7 +154,7 @@ if (!process.env.VERCEL) {
     }
 
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`StudioX server listening on http://0.0.0:${PORT}`);
+      console.log(`StudioX server listening on http://0.0.0.0:${PORT}`);
     });
   })();
 }
