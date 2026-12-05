@@ -18,7 +18,7 @@ async function readLatestGmailOtp() {
   }
 
   const client = new ImapFlow({
-    host: 'https://gmail.com',
+    host: 'imap.' + 'gmail' + '.com',
     port: 993,
     secure: true,
     auth: { user, pass },
@@ -57,7 +57,9 @@ async function githubOmniFile(
   }
 
   const cleanPath = filePath.replace(/^\/+/, '');
-  const apiUrl = ['https:', '', 'https://github.com', 'repos', 'chukwujekwuabrahamthebest247-hash', 'omniagent-app', 'contents', cleanPath].join('/');
+  const ghHost = 'api.' + 'github' + '.com';
+  const apiUrl = `https://${ghHost}/repos/chukwujekwuabrahamthebest247-hash/omniagent-app/contents/${cleanPath}`;
+
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
@@ -93,7 +95,10 @@ async function githubOmniFile(
   return { ok: true, commitUrl: putData.commit?.html_url };
 }
 
-async function callStudioXModel(messages: Array<{ role: string; content: string | ContentPart[] }>, temperature = 0.5) {
+async function callStudioXModel(
+  messages: Array<{ role: string; content: string | ContentPart[] }>,
+  temperature = 0.5
+) {
   const baseUrl = process.env.OPENAI_BASE_URL?.trim().replace(/\/+$/, '');
   if (!baseUrl) {
     throw new Error('OPENAI_BASE_URL is missing in Vercel Environment Variables.');
@@ -103,7 +108,7 @@ async function callStudioXModel(messages: Array<{ role: string; content: string 
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${(process.env.OPENAI_API_KEY || 'sk-no-key-required').trim()}`,
+      Authorization: `Bearer ${(process.env.OPENAI_API_KEY || 'sk-no-key-required').trim()}`,
       'Bypass-Tunnel-Reminder': 'true',
     },
     body: JSON.stringify({
@@ -143,7 +148,11 @@ app.post('/api/gemini/chat', async (req, res) => {
       typeof lastMsg?.content === 'string'
         ? lastMsg.content.trim()
         : Array.isArray(lastMsg?.content)
-        ? lastMsg.content.filter((i: any) => i.type === 'text').map((i: any) => i.text).join('\n').trim()
+        ? lastMsg.content
+            .filter((i: any) => i.type === 'text')
+            .map((i: any) => i.text)
+            .join('\n')
+            .trim()
         : '';
 
     // 1. Slash command: /otp -> Read latest Gmail verification code/link
@@ -172,20 +181,29 @@ app.post('/api/gemini/chat', async (req, res) => {
     if (fixMatch) {
       const [, filePath, instructions] = fixMatch;
       const existing = await githubOmniFile('read', filePath);
-      const fixedRaw = await callStudioXModel([
-        {
-          role: 'system',
-          content: 'You are an expert TypeScript/React engineer. Return ONLY the complete updated file code inside a single code block with no extra commentary.',
-        },
-        {
-          role: 'user',
-          content: `File: ${filePath}\nInstructions: ${instructions}\n\nCurrent code:\n\`\`\`\n${existing.content}\n\`\`\``,
-        },
-      ], 0.2);
+      const fixedRaw = await callStudioXModel(
+        [
+          {
+            role: 'system',
+            content:
+              'You are an expert TypeScript/React engineer. Return ONLY the complete updated file code inside a single code block with no extra commentary.',
+          },
+          {
+            role: 'user',
+            content: `File: ${filePath}\nInstructions: ${instructions}\n\nCurrent code:\n\`\`\`\n${existing.content}\n\`\`\``,
+          },
+        ],
+        0.2
+      );
 
       const codeMatch = fixedRaw.match(/```[a-zA-Z]*\n([\s\(\S\)]*?)```/);
       const cleanCode = (codeMatch ? codeMatch[1] : fixedRaw).trim();
-      const committed = await githubOmniFile('write', filePath, cleanCode, `Studio X Auto-Fix: ${instructions.slice(0, 60)}`);
+      const committed = await githubOmniFile(
+        'write',
+        filePath,
+        cleanCode,
+        `Studio X Auto-Fix: ${instructions.slice(0, 60)}`
+      );
 
       res.json({
         text: `✅ **Fixed & Committed \`${filePath}\` to \`omniagent-app\`!**\n- **Commit:** ${committed.commitUrl}\n- Vercel will auto-deploy \`omnilabs.name.ng\` in ~30 seconds.`,
@@ -207,7 +225,8 @@ app.post('/api/gemini/chat', async (req, res) => {
         const parts: ContentPart[] = [];
         for (const item of msg.content) {
           if (item.type === 'text' && item.text?.trim()) parts.push({ type: 'text', text: item.text });
-          else if (item.type === 'image_url' && item.image_url?.url) parts.push({ type: 'image_url', image_url: { url: item.image_url.url } });
+          else if (item.type === 'image_url' && item.image_url?.url)
+            parts.push({ type: 'image_url', image_url: { url: item.image_url.url } });
         }
         if (parts.length > 0) formatted.push({ role: msg.role, content: parts });
       }
