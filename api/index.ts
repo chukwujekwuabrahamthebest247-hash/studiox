@@ -1,7 +1,7 @@
 import express from 'express';
 import { ImapFlow } from 'imapflow';
 
-const DEFAULT_MODEL = process.env.OPENAI_MODEL || 'studio-x-ai';
+const DEFAULT_MODEL = (process.env.OPENAI_MODEL || 'studio-x-ai').trim();
 
 type ContentPart =
   | { type: 'text'; text: string }
@@ -11,8 +11,8 @@ const app = express();
 app.use(express.json({ limit: '25mb' }));
 
 async function readLatestGmailOtp() {
-  const user = process.env.GMAIL_USER;
-  const pass = process.env.GMAIL_APP_PASSWORD;
+  const user = process.env.GMAIL_USER?.trim();
+  const pass = process.env.GMAIL_APP_PASSWORD?.replace(/\s+/g, '');
   if (!user || !pass) {
     throw new Error('GMAIL_USER or GMAIL_APP_PASSWORD is missing in Vercel.');
   }
@@ -51,43 +51,50 @@ async function githubOmniFile(
   newContent?: string,
   commitMessage?: string
 ) {
-  const token = process.env.GITHUB_TOKEN;
+  const token = process.env.GITHUB_TOKEN?.replace(/[\r\n\s]+/g, '');
   if (!token) {
     throw new Error('GITHUB_TOKEN is missing in Vercel.');
   }
 
-  const apiUrl = `https://github.com{filePath}`;
-  const headers = {
+  const cleanPath = filePath.replace(/^\/+/, '');
+  const apiUrl = `https://github.com{cleanPath}`;
+  const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
     'User-Agent': 'StudioX-AutoFix',
   };
 
-  const getRes = await fetch(apiUrl, { headers });
+  let getRes: Response;
+  try {
+    getRes = await fetch(apiUrl, { headers });
+  } catch (e: any) {
+    throw new Error(`GitHub connection failed (${e?.cause?.message || e?.message})`);
+  }
+
   const fileData = await getRes.json();
 
   if (action === 'read') {
-    if (!getRes.ok) throw new Error(fileData.message || `File not found: ${filePath}`);
+    if (!getRes.ok) throw new Error(fileData.message || `File not found: ${cleanPath}`);
     const decoded = Buffer.from(fileData.content, 'base64').toString('utf8');
-    return { path: filePath, sha: fileData.sha, content: decoded };
+    return { path: cleanPath, sha: fileData.sha, content: decoded };
   }
 
   const putRes = await fetch(apiUrl, {
     method: 'PUT',
     headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      message: commitMessage || `Studio X Auto-Fix: update ${filePath}`,
+      message: commitMessage || `Studio X Auto-Fix: update ${cleanPath}`,
       content: Buffer.from(newContent || '', 'utf8').toString('base64'),
       ...(fileData?.sha ? { sha: fileData.sha } : {}),
     }),
   });
   const putData = await putRes.json();
-  if (!putRes.ok) throw new Error(putData.message || `Failed to commit ${filePath}`);
+  if (!putRes.ok) throw new Error(putData.message || `Failed to commit ${cleanPath}`);
   return { ok: true, commitUrl: putData.commit?.html_url };
 }
 
 async function callStudioXModel(messages: Array<{ role: string; content: string | ContentPart[] }>, temperature = 0.5) {
-  const baseUrl = process.env.OPENAI_BASE_URL?.replace(/\/+$/, '');
+  const baseUrl = process.env.OPENAI_BASE_URL?.trim().replace(/\/+$/, '');
   if (!baseUrl) {
     throw new Error('OPENAI_BASE_URL is missing in Vercel Environment Variables.');
   }
@@ -96,7 +103,7 @@ async function callStudioXModel(messages: Array<{ role: string; content: string 
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${process.env.OPENAI_API_KEY || 'sk-no-key-required'}`,
+      'Authorization': `Bearer ${(process.env.OPENAI_API_KEY || 'sk-no-key-required').trim()}`,
       'Bypass-Tunnel-Reminder': 'true',
     },
     body: JSON.stringify({
@@ -118,10 +125,10 @@ async function callStudioXModel(messages: Array<{ role: string; content: string 
 
 app.get('/api/gemini/status', (_req, res) => {
   res.json({
-    configured: Boolean(process.env.OPENAI_BASE_URL),
+    configured: Boolean(process.env.OPENAI_BASE_URL?.trim()),
     defaultModel: DEFAULT_MODEL,
-    gmailConfigured: Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD),
-    githubConfigured: Boolean(process.env.GITHUB_TOKEN),
+    gmailConfigured: Boolean(process.env.GMAIL_USER?.trim() && process.env.GMAIL_APP_PASSWORD?.trim()),
+    githubConfigured: Boolean(process.env.GITHUB_TOKEN?.trim()),
     models: [
       { id: DEFAULT_MODEL, name: 'Qwen3-VL 4B (Vision + Code + AutoFix)', badge: 'Active' },
     ],
