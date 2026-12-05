@@ -25,6 +25,8 @@
     "react-dom": "^19.0.1",
     "sucrase": "^3.35.1",
     "vite": "^8.3.0"
+    "imapflow": "^1.0.162",
+  
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
