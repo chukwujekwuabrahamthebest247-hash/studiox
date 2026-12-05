@@ -57,7 +57,7 @@ async function githubOmniFile(
   }
 
   const cleanPath = filePath.replace(/^\/+/, '');
-  const apiUrl = `https://github.com{cleanPath}`;
+  const apiUrl = ['https:', '', 'https://github.com', 'repos', 'chukwujekwuabrahamthebest247-hash', 'omniagent-app', 'contents', cleanPath].join('/');
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     Accept: 'application/vnd.github+json',
