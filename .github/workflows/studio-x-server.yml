@@ -29,11 +29,13 @@ jobs:
 
       - name: Build llama-server and cloudflared
         run: |
-          git clone --depth 1 https://github.com /tmp/llama.cpp
+          gh repo clone ggml-org/llama.cpp /tmp/llama.cpp -- --depth 1
           cmake -B /tmp/llama.cpp/build -S /tmp/llama.cpp -DGGML_NATIVE=ON
           cmake --build /tmp/llama.cpp/build --config Release -j$(nproc) --target llama-server
-          wget -q https://github.com -O /usr/local/bin/cloudflared
+          gh release download -R cloudflare/cloudflared -p "cloudflared-linux-amd64" -O /usr/local/bin/cloudflared
           chmod +x /usr/local/bin/cloudflared
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Start Studio X API and Print Live URL
         run: |
