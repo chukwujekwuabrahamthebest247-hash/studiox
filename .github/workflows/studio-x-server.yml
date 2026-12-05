@@ -1,0 +1,70 @@
+name: Studio X AI Model Server (CPU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: 'How long to keep Studio X AI server online (max 360 mins)'
+        required: true
+        default: '120'
+
+jobs:
+  serve-studio-x-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Cache Qwen3-VL-4B Model from Google Drive
+        id: cache-model
+        uses: actions/cache@v4
+        with:
+          path: ./models/qwen3-vl
+          key: qwen3-vl-4b-${{ secrets.GDRIVE_FOLDER_ID }}
+
+      - name: Download Qwen3-VL-4B from Google Drive
+        if: steps.cache-model.outputs.cache-hit != 'true'
+        run: |
+          pip install -q gdown
+          mkdir -p ./models/qwen3-vl
+          gdown --folder "https://google.com{{ secrets.GDRIVE_FOLDER_ID }}" -O ./models/qwen3-vl --remaining-ok
+
+      - name: Build llama-server & install cloudflared
+        run: |
+          git clone --depth 1 https://github.com /tmp/llama.cpp
+          cmake -B /tmp/llama.cpp/build -S /tmp/llama.cpp -DGGML_NATIVE=ON
+          cmake --build /tmp/llama.cpp/build --config Release -j$(nproc) --target llama-server
+          wget -q https://github.com -O /usr/local/bin/cloudflared
+          chmod +x /usr/local/bin/cloudflared
+
+      - name: Start Studio X API & Print Live Endpoint URL
+        run: |
+          MODEL_FILE=$(find ./models/qwen3-vl -name "*.gguf" ! -iname "*mmproj*" | head -n 1)
+          MMPROJ_FILE=$(find ./models/qwen3-vl -iname "*mmproj*.gguf" | head -n 1)
+
+          /tmp/llama.cpp/build/bin/llama-server \
+            -m "$MODEL_FILE" \
+            --mmproj "$MMPROJ_FILE" \
+            --host 127.0.0.1 \
+            --port 8080 \
+            -c 8192 \
+            -t 2 \
+            --alias "studio-x-ai" > /tmp/llama.log 2>&1 &
+
+          echo "Waiting for Qwen3-VL-4B to load into RAM..."
+          for i in $(seq 1 60); do
+            if curl -s http://127.0.0 | grep -q "ok"; then
+              break
+            fi
+            sleep 2
+          done
+
+          cloudflared tunnel --url http://127.0.0.1:8080 > /tmp/tunnel.log 2>&1 &
+          sleep 6
+          TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9-]*\.trycloudflare\.com' /tmp/tunnel.log | head -n 1)
+
+          echo "======================================================"
+          echo "STUDIO X AI ENDPOINT READY (No Colab Needed):"
+          echo "Base URL: ${TUNNEL_URL}/v1"
+          echo "Model:    studio-x-ai"
+          echo "======================================================"
+
+          sleep $(( ${{ github.event.inputs.session_minutes }} * 60 ))
