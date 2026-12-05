@@ -25,7 +25,8 @@ jobs:
         run: |
           pip install -q gdown
           mkdir -p ./models/qwen3-vl
-                    gdown --folder "https://google.com" -O ./models/qwen3-vl
+                              gdown --folder 1M50gkN6Sgya-Teh3mU9bwuhqqeTJhFv9 -O ./models/qwen3-vl
+
 
 
 
