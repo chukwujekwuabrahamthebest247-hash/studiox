@@ -211,6 +211,55 @@ app.post('/api/gemini/chat', async (req, res) => {
       });
       return;
     }
+        // Auto-detect "/agent ..." OR natural bug-fix commands ("fix ...", "... isn't working", "... not working")
+    const agentMatch = lastText.match(/^\/agent\s+([\s\S]+)/i);
+    const naturalFixIntent =
+      !lastText.startsWith('/') &&
+      /\b(fix|repair|debug|isn't working|is not working|not working|broken)\b/i.test(lastText) &&
+      /\b(site|website|omnilabs|login|sign\s*in|sign\s*up|google|github|facebook|button|page|backend|frontend|feature|checkout|tier)\b/i.test(lastText);
+
+    if (agentMatch || naturalFixIntent) {
+      const taskGoal = (agentMatch ? agentMatch[1] : lastText).trim();
+      const sxToken = (process.env.STUDIOX_GITHUB_TOKEN || process.env.GITHUB_TOKEN)?.replace(/[\r\n\s]+/g, '');
+      if (!sxToken) {
+        res.status(500).json({ error: 'GITHUB_TOKEN is missing in Vercel Environment Variables.' });
+        return;
+      }
+
+      const ghHost = 'api.' + 'github' + '.com';
+      const dispatchUrl = `https://${ghHost}/repos/chukwujekwuabrahamthebest247-hash/studiox/actions/workflows/studio-x-server.yml/dispatches`;
+
+      const dispatchRes = await fetch(dispatchUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sxToken}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'StudioX-Agent-Launcher',
+        },
+        body: JSON.stringify({
+          ref: 'main',
+          inputs: {
+            target_url: 'https://omnilabs.name.ng',
+            task_prompt: `Identity: chukwujekwuabrahamthebest247@gmail.com. You MUST inspect the omniagent-app code using gh_read, commit the fix using gh_write, run reload_and_verify, and visually verify on Chrome before returning done. Task: ${taskGoal}`,
+            session_minutes: '60',
+          },
+        }),
+      });
+
+      if (!dispatchRes.ok) {
+        const errTxt = await dispatchRes.text();
+        res.status(dispatchRes.status).json({ error: `Failed to launch Live Chrome Agent: ${errTxt}` });
+        return;
+      }
+
+      res.json({
+        text: `🛠️ **Autonomous Chrome Vision & Auto-Fix Launched from Studio X!**\n- **Target:** \`https://omnilabs.name.ng\` + \`omniagent-app\`\n- **Task:** ${taskGoal}\n- **Watch Live:** Open **Actions** on \`studiox\` in ~15 seconds to tap your live \`noVNC\` Chrome stream link and watch \`Qwen3-VL-4B\` fix and verify it!`,
+        model: DEFAULT_MODEL,
+      });
+      return;
+      }
+          
 
     // 4. Normal Vision + Code Chat
     const formatted: Array<{ role: string; content: string | ContentPart[] }> = [];
