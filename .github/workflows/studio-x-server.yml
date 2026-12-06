@@ -198,12 +198,17 @@ jobs:
                   break
 
               a = act.get("action")
-              if a == "done":
-                  if not verified_after_write and any(h.get("action") == "gh_write" for h in history):
-                      history.append({"action": "blocked_done", "reason": "Must run reload_and_verify first!"})
+                                          if a == "done":
+                  if not any(h.get("action") == "gh_write" for h in history):
+                      history.append({"action": "blocked_done", "reason": "You have not fixed any file yet! Call gh_read on src/lib/supabase.ts or src/App.tsx first."})
+                      continue
+                  if not verified_after_write:
+                      history.append({"action": "blocked_done", "reason": "Must run reload_and_verify and inspect the new screenshot first!"})
                       continue
                   close_extra_tabs()
                   break
+
+
               elif a == "click":
                   subprocess.run(["xdotool", "mousemove", str(act["x"]), str(act["y"]), "click", "1"])
                   history.append(act)
