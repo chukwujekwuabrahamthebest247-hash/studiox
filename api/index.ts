@@ -30,11 +30,12 @@ async function readLatestGmailOtp() {
   try {
     const msg = await client.fetchOne('*', { envelope: true, source: true });
     const raw = msg.source.toString('utf8');
-    const otpMatch = raw.match(/\b(\d{6})\b/);
+    const subj = msg.envelope?.subject || '';
+    const otpMatch = subj.match(/\b(\d{6})\b/) || raw.match(/(?<!#)\b(\d{6})\b/);
     const linkMatch = raw.match(/https:\/\/[^\s"<>]+(verify|confirm|auth|callback)[^\s"<>]*/i);
 
     return {
-      subject: msg.envelope?.subject || '',
+      subject: subj,
       from: msg.envelope?.from?.[0]?.address || '',
       otpCode: otpMatch ? otpMatch[1] : null,
       verifyLink: linkMatch ? linkMatch[0] : null,
@@ -66,13 +67,7 @@ async function githubOmniFile(
     'User-Agent': 'StudioX-AutoFix',
   };
 
-  let getRes: Response;
-  try {
-    getRes = await fetch(apiUrl, { headers });
-  } catch (e: any) {
-    throw new Error(`GitHub connection failed (${e?.cause?.message || e?.message})`);
-  }
-
+  const getRes = await fetch(apiUrl, { headers });
   const fileData = await getRes.json();
 
   if (action === 'read') {
@@ -94,7 +89,6 @@ async function githubOmniFile(
   if (!putRes.ok) throw new Error(putData.message || `Failed to commit ${cleanPath}`);
   return { ok: true, commitUrl: putData.commit?.html_url };
 }
-
 async function callStudioXModel(
   messages: Array<{ role: string; content: string | ContentPart[] }>,
   temperature = 0.5
@@ -155,7 +149,7 @@ app.post('/api/gemini/chat', async (req, res) => {
             .trim()
         : '';
 
-    // 1. Slash command: /otp -> Read latest Gmail verification code/link
+    // 1. /otp -> Read latest Gmail verification code/link
     if (/^\/otp\b/i.test(lastText)) {
       const otp = await readLatestGmailOtp();
       res.json({
@@ -165,7 +159,7 @@ app.post('/api/gemini/chat', async (req, res) => {
       return;
     }
 
-    // 2. Slash command: /read <path> -> Read file from omniagent-app
+    // 2. /read <path> -> Read file from omniagent-app
     const readMatch = lastText.match(/^\/read\s+(\S+)/i);
     if (readMatch) {
       const file = await githubOmniFile('read', readMatch[1]);
@@ -176,7 +170,7 @@ app.post('/api/gemini/chat', async (req, res) => {
       return;
     }
 
-    // 3. Slash command: /fix <path> <instructions> -> Read, fix via Qwen3-VL-4B, and commit to omniagent-app
+    // 3. /fix <path> <instructions> -> Direct fast code fix
     const fixMatch = lastText.match(/^\/fix\s+(\S+)\s+([\s\S]+)/i);
     if (fixMatch) {
       const [, filePath, instructions] = fixMatch;
@@ -211,7 +205,7 @@ app.post('/api/gemini/chat', async (req, res) => {
       });
       return;
     }
-        // Auto-detect "/agent ..." OR natural bug-fix commands ("fix ...", "... isn't working", "... not working")
+    // 4. /agent OR natural bug-fix commands -> Launch Live Chrome Stream & Verified Auto-Fix
     const agentMatch = lastText.match(/^\/agent\s+([\s\S]+)/i);
     const naturalFixIntent =
       !lastText.startsWith('/') &&
@@ -253,15 +247,15 @@ app.post('/api/gemini/chat', async (req, res) => {
         return;
       }
 
+      const actionsUrl = 'https://' + 'github' + '.com/chukwujekwuabrahamthebest247-hash/studiox/actions';
       res.json({
-        text: `🛠️ **Autonomous Chrome Vision & Auto-Fix Launched from Studio X!**\n- **Target:** \`https://omnilabs.name.ng\` + \`omniagent-app\`\n- **Task:** ${taskGoal}\n- **Watch Live:** Open **Actions** on \`studiox\` in ~15 seconds to tap your live \`noVNC\` Chrome stream link and watch \`Qwen3-VL-4B\` fix and verify it!`,
+        text: `🛠️ **Live Chrome Vision & Verified Auto-Fix Started!**\n- **Mission:** ${taskGoal}\n- **1. Watch Live Stream & Progress:** [Open Studio X Actions Runner](${actionsUrl}) -> tap the top running job -> tap the \`trycloudflare.com\` stream link (ready ~2 mins after launch).\n- **2. Automatic Verification:** \`Qwen3-VL-4B\` will inspect \`omniagent-app\`, commit the fix, wait for Vercel deploy, hard-reload Chrome, and verify the live screen before finishing.`,
         model: DEFAULT_MODEL,
       });
       return;
-      }
-          
+    }
 
-    // 4. Normal Vision + Code Chat
+    // 5. Normal Vision + Code Chat
     const formatted: Array<{ role: string; content: string | ContentPart[] }> = [];
     if (systemPrompt?.trim()) {
       formatted.push({ role: 'system', content: systemPrompt.trim() });
