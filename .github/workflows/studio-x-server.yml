@@ -1,17 +1,25 @@
-name: Studio X AI Model Server (CPU)
+name: Studio X Live Chrome Stream & Auto-Fix Agent
 
 on:
   workflow_dispatch:
     inputs:
-      session_minutes:
-        description: 'Minutes to keep Studio X AI online (max 360)'
+      target_url:
+        description: 'Website URL to open in Tab 1'
         required: true
-        default: '120'
+        default: 'https://omnilabs.name.ng'
+      task_prompt:
+        description: 'What should Qwen3-VL-4B test, gather across tabs, and fix?'
+        required: true
+        default: 'Test Sign In with Google/GitHub/Email, use extra tabs to gather or verify credentials if needed, fix frontend/backend files in omniagent-app, and visually verify the fix'
+      session_minutes:
+        description: 'Keep live Chrome stream open (minutes)'
+        required: true
+        default: '60'
 
 jobs:
-  serve-studio-x-model:
+  live-chrome-agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 120
     steps:
       - name: Cache Qwen3-VL-4B Model
         id: cache-model
@@ -27,8 +35,13 @@ jobs:
           mkdir -p ./models/qwen3-vl
           gdown --folder 1M50gkN6Sgya-Teh3mU9bwuhqqeTJhFv9 -O ./models/qwen3-vl
 
-      - name: Build llama-server and cloudflared
+      - name: Install Chrome, noVNC, xdotool, llama-server & cloudflared
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify fluxbox xdotool xclip scrot python3-pip
+          wget -q https://google.com -O /tmp/chrome.deb
+          sudo apt-get install -y -qq /tmp/chrome.deb
+          pip install -q requests
           gh repo clone ggml-org/llama.cpp /tmp/llama.cpp -- --depth 1
           cmake -B /tmp/llama.cpp/build -S /tmp/llama.cpp -DGGML_NATIVE=ON
           cmake --build /tmp/llama.cpp/build --config Release -j$(nproc) --target llama-server
@@ -36,37 +49,219 @@ jobs:
           chmod +x /usr/local/bin/cloudflared
         env:
           GH_TOKEN: ${{ github.token }}
-
-      - name: Start Studio X API and Print Live URL
+      - name: Start Live Multi-Tab Chrome Stream & Autonomous Vision Fixer
+        env:
+          TARGET_URL: ${{ github.event.inputs.target_url }}
+          TASK_PROMPT: ${{ github.event.inputs.task_prompt }}
+          OMNI_GITHUB_TOKEN: ${{ secrets.OMNI_GITHUB_TOKEN }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
         run: |
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 2
+          fluxbox &
+          x11vnc -display :99 -nopw -listen 127.0.0.1 -xkb -forever -shared > /tmp/vnc.log 2>&1 &
+          websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 > /tmp/novnc.log 2>&1 &
+
+          cloudflared tunnel --url http://127.0.0.1:6080 > /tmp/tunnel.log 2>&1 &
+          sleep 6
+          STREAM_URL=$(grep -o 'https://[a-zA-Z0-9-]*\.trycloudflare\.com' /tmp/tunnel.log | head -n 1)
+
+          echo "=========================================================="
+          echo "LIVE MULTI-TAB CHROME STREAM READY (Watch & Control):"
+          echo "${STREAM_URL}/vnc.html?autoconnect=true&resize=scale"
+          echo "=========================================================="
+
           MODEL_FILE=$(find ./models/qwen3-vl -name "*.gguf" ! -iname "*mmproj*" | head -n 1)
           MMPROJ_FILE=$(find ./models/qwen3-vl -iname "*mmproj*.gguf" | head -n 1)
+          /tmp/llama.cpp/build/bin/llama-server -m "$MODEL_FILE" --mmproj "$MMPROJ_FILE" --host 127.0.0.1 --port 8080 -c 8192 -t 2 > /tmp/llama.log 2>&1 &
 
-          /tmp/llama.cpp/build/bin/llama-server \
-            -m "$MODEL_FILE" \
-            --mmproj "$MMPROJ_FILE" \
-            --host 127.0.0.1 \
-            --port 8080 \
-            -c 8192 \
-            -t 2 \
-            --alias "studio-x-ai" > /tmp/llama.log 2>&1 &
-
-          echo "Loading Qwen3-VL-4B into RAM..."
           for i in $(seq 1 60); do
-            if curl -s http://127.0.0 | grep -q "ok"; then
-              break
-            fi
+            curl -s http://127.0.0 | grep -q "ok" && break
             sleep 2
           done
 
-          cloudflared tunnel --url http://127.0.0.1:8080 > /tmp/tunnel.log 2>&1 &
+          google-chrome --no-sandbox --disable-dev-shm-usage --window-size=1280,800 "$TARGET_URL" > /tmp/chrome.log 2>&1 &
           sleep 6
-          TUNNEL_URL=$(grep -o 'https://[a-zA-Z0-9-]*\.trycloudflare\.com' /tmp/tunnel.log | head -n 1)
 
-          echo "======================================================"
-          echo "STUDIO X AI ENDPOINT READY:"
-          echo "Base URL: ${TUNNEL_URL}/v1"
-          echo "Model:    studio-x-ai"
-          echo "======================================================"
+          python3 - << 'EOF'
+          import os, re, time, json, base64, imaplib, email, subprocess, requests
+
+          goal = os.environ["TASK_PROMPT"]
+          gh_token = os.environ.get("OMNI_GITHUB_TOKEN", "").strip()
+          tavily_key = os.environ.get("TAVILY_API_KEY", "").strip()
+          gh_api = "https://" + "api." + "https://github.com"
+
+          def read_gmail_otp():
+              u, p = os.environ.get("GMAIL_USER", "").strip(), os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "")
+              if not u or not p:
+                  return "No Gmail credentials configured."
+              m = imaplib.IMAP4_SSL("imap." + "gmail.com")
+              m.login(u, p)
+              m.select("INBOX")
+              _, nums = m.search(None, "ALL")
+              latest = nums[0].split()[-1]
+              _, data = m.fetch(latest, "(RFC822)")
+              msg = email.message_from_bytes(data[0][1])
+              subj = msg["subject"] or ""
+              body = str(msg.get_payload(decode=True) or msg.get_payload())
+              otp = re.search(r"\b(\d{6})\b", subj) or re.search(r"(?<!#)\b(\d{6})\b", body)
+              m.logout()
+              return f"Subject: {subj} | OTP: {otp.group(1) if otp else 'None'}"
+
+          def web_search(query):
+              if not tavily_key:
+                  return "No TAVILY_API_KEY configured."
+              r = requests.post("https://" + "api." + "https://tavily.com", json={
+                  "api_key": tavily_key, "query": query, "max_results": 3
+              }, timeout=20)
+              return json.dumps(r.json().get("results", []))[:2500] if r.ok else r.text
+
+          def gh_file(action, path, content="", msg=""):
+              headers = {"Authorization": f"Bearer {gh_token}", "Accept": "application/vnd.github+json"}
+              r = requests.get(gh_api + path.lstrip("/"), headers=headers)
+              info = r.json() if r.ok else {}
+              if action == "read":
+                  return base64.b64decode(info["content"]).decode("utf-8") if r.ok else f"Error: {r.text}"
+              payload = {"message": msg or f"Live Vision Auto-Fix: {path}", "content": base64.b64encode(content.encode()).decode()}
+              if "sha" in info:
+                  payload["sha"] = info["sha"]
+              put = requests.put(gh_api + path.lstrip("/"), headers=headers, json=payload)
+              return "Committed!" if put.ok else f"Commit failed: {put.text}"
+          history = []
+          memory = {}
+          open_tabs = 1
+          verified_after_write = False
+
+          def close_extra_tabs():
+              global open_tabs
+              while open_tabs > 1:
+                  subprocess.run(["xdotool", "key", f"ctrl+{min(open_tabs, 8)}"])
+                  time.sleep(0.5)
+                  subprocess.run(["xdotool", "key", "ctrl+w"])
+                  time.sleep(0.5)
+                  open_tabs -= 1
+              subprocess.run(["xdotool", "key", "ctrl+1"])
+
+          for step in range(1, 25):
+              shot = f"/tmp/step_{step}.png"
+              subprocess.run(["scrot", shot], check=True)
+              with open(shot, "rb") as f:
+                  b64 = base64.b64encode(f.read()).decode()
+
+              prompt = f"""You are an autonomous Full-Stack Vision Engineer controlling a multi-tab 1280x800 Chrome desktop AND editing the GitHub repo omniagent-app.
+          Goal: {goal}
+          Open Tabs Count: {open_tabs}
+          Saved Tab Memory: {json.dumps(memory)}
+          Verified After Latest Code Write: {verified_after_write}
+          Recent Steps: {json.dumps(history[-5:])}
+
+          Rules:
+          - Use new_tab & switch_tab whenever you need to copy keys/codes from another site so Tab 1 NEVER loses its state or refreshes.
+          - Use save_note to store copied values in memory across tabs.
+          - Use close_extra_tabs once you finish gathering data or before finishing the task so extra tabs are cleaned up.
+          - After any gh_write code fix, you MUST run reload_and_verify and inspect the new screenshot before returning done.
+
+          Reply ONLY with strict JSON for ONE action:
+          - Click: {{"action":"click","x":640,"y":400,"note":"..."}}
+          - Type: {{"action":"type","x":640,"y":400,"text":"...","note":"..."}}
+          - Press Key: {{"action":"key","keys":"Return|ctrl+c|ctrl+v|ctrl+a","note":"..."}}
+          - Open New Tab: {{"action":"new_tab","url":"https://...","note":"open second tab without losing Tab 1"}}
+          - Switch Tab: {{"action":"switch_tab","tab":1,"note":"switch to tab number 1..8"}}
+          - Close Current Tab: {{"action":"close_tab","note":"close current tab"}}
+          - Close All Extra Tabs: {{"action":"close_extra_tabs","note":"close all tabs except Tab 1"}}
+          - Save Memory Note: {{"action":"save_note","key":"client_id","value":"...","note":"store copied value"}}
+          - Read Gmail OTP: {{"action":"read_gmail","note":"fetch latest verification code"}}
+          - Search Docs: {{"action":"search","query":"...","note":"search Tavily for solution"}}
+          - Read Repo File: {{"action":"gh_read","path":"src/lib/supabase.ts","note":"inspect file"}}
+          - Commit Code Fix: {{"action":"gh_write","path":"src/lib/supabase.ts","content":"FULL_CODE","note":"commit fix"}}
+          - Reload & Verify Fix: {{"action":"reload_and_verify","note":"wait 45s for Vercel deploy and hard-reload Chrome"}}
+          - Finish (only after verified): {{"action":"done","note":"summary of verified fix"}}"""
+
+              res = requests.post("http://127.0.0", json={
+                  "model": "qwen3-vl-4b",
+                  "temperature": 0.15,
+                  "max_tokens": 2048,
+                  "messages": [{"role": "user", "content": [
+                      {"type": "text", "text": prompt},
+                      {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+                  ]}]
+              }, timeout=180).json()
+
+              raw = res["choices"][0]["message"]["content"]
+              print(f"\n--- Step {step} ---\n{raw}")
+              try:
+                  act = json.loads(raw[raw.find("{"):raw.rfind("}")+1])
+              except Exception:
+                  break
+
+              a = act.get("action")
+              if a == "done":
+                  if not verified_after_write and any(h.get("action") == "gh_write" for h in history):
+                      history.append({"action": "blocked_done", "reason": "Must run reload_and_verify first!"})
+                      continue
+                  close_extra_tabs()
+                  break
+              elif a == "click":
+                  subprocess.run(["xdotool", "mousemove", str(act["x"]), str(act["y"]), "click", "1"])
+                  history.append(act)
+              elif a == "type":
+                  if "x" in act and "y" in act:
+                      subprocess.run(["xdotool", "mousemove", str(act["x"]), str(act["y"]), "click", "1"])
+                  subprocess.run(["xdotool", "type", "--delay", "40", act.get("text", "")])
+                  history.append(act)
+              elif a == "key":
+                  subprocess.run(["xdotool", "key", act.get("keys", "Return")])
+                  history.append(act)
+              elif a == "new_tab":
+                  subprocess.run(["xdotool", "key", "ctrl+t"])
+                  open_tabs += 1
+                  time.sleep(1)
+                  if act.get("url"):
+                      subprocess.run(["xdotool", "type", "--delay", "30", act["url"]])
+                      subprocess.run(["xdotool", "key", "Return"])
+                  history.append(act)
+              elif a == "switch_tab":
+                  tab_num = int(act.get("tab", 1))
+                  subprocess.run(["xdotool", "key", f"ctrl+{min(max(tab_num, 1), 8)}"])
+                  history.append(act)
+              elif a == "close_tab":
+                  if open_tabs > 1:
+                      subprocess.run(["xdotool", "key", "ctrl+w"])
+                      open_tabs -= 1
+                  history.append(act)
+              elif a == "close_extra_tabs":
+                  close_extra_tabs()
+                  history.append({"action": "close_extra_tabs", "remaining_tabs": open_tabs})
+              elif a == "save_note":
+                  memory[act.get("key", "note")] = act.get("value", "")
+                  history.append({"action": "save_note", "key": act.get("key")})
+              elif a == "read_gmail":
+                  otp_res = read_gmail_otp()
+                  print("Gmail:", otp_res)
+                  history.append({"action": "read_gmail", "result": otp_res})
+              elif a == "search":
+                  sr = web_search(act.get("query", ""))
+                  history.append({"action": "search", "results": sr[:1500]})
+              elif a == "gh_read":
+                  code = gh_file("read", act["path"])
+                  history.append({"action": "gh_read", "path": act["path"], "code_preview": code[:3000]})
+              elif a == "gh_write":
+                  status = gh_file("write", act["path"], act["content"], act.get("note", ""))
+                  verified_after_write = False
+                  history.append({"action": "gh_write", "path": act["path"], "status": status})
+              elif a == "reload_and_verify":
+                  close_extra_tabs()
+                  time.sleep(45)
+                  subprocess.run(["xdotool", "key", "ctrl+shift+r"])
+                  time.sleep(5)
+                  verified_after_write = True
+                  history.append({"action": "reload_and_verify", "status": "reloaded_for_visual_check"})
+              time.sleep(3)
+
+          close_extra_tabs()
+          EOF
 
           sleep $(( ${{ github.event.inputs.session_minutes }} * 60 ))
