@@ -61,7 +61,7 @@ jobs:
           sleep 2
           fluxbox &
           x11vnc -display :99 -nopw -listen 127.0.0.1 -xkb -forever -shared > /tmp/vnc.log 2>&1 &
-          cp /usr/share/novnc/vnc.html /usr/share/novnc/index.html
+                 sudo cp /usr/share/novnc/vnc.html /usr/share/novnc/index.html
           websockify --web=/usr/share/novnc/ 0.0.0.0:6080 127.0.0.1:5900 > /tmp/novnc.log 2>&1 &
 
           cloudflared tunnel --url 127.0.0.1:6080 > /tmp/tunnel.log 2>&1 &
