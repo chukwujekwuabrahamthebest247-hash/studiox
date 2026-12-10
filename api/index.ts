@@ -1,290 +1,221 @@
-import express from 'express';
-import { ImapFlow } from 'imapflow';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
 
-const DEFAULT_MODEL = (process.env.OPENAI_MODEL || 'studio-x-ai').trim();
+const GITHUB_OWNER = 'chukwujekwuabrahamthebest247-hash';
+const GITHUB_REPO = 'omniagent-app';
+const GITHUB_BRANCH = 'main';
 
-type ContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } };
-
-const app = express();
-app.use(express.json({ limit: '25mb' }));
-
-async function readLatestGmailOtp() {
-  const user = process.env.GMAIL_USER?.trim();
-  const pass = process.env.GMAIL_APP_PASSWORD?.replace(/\s+/g, '');
-  if (!user || !pass) {
-    throw new Error('GMAIL_USER or GMAIL_APP_PASSWORD is missing in Vercel.');
-  }
-
-  const client = new ImapFlow({
-    host: 'imap.' + 'gmail' + '.com',
-    port: 993,
-    secure: true,
-    auth: { user, pass },
-    logger: false,
-  });
-
-  await client.connect();
-  const lock = await client.getMailboxLock('INBOX');
-  try {
-    const msg = await client.fetchOne('*', { envelope: true, source: true });
-    const raw = msg.source.toString('utf8');
-    const subj = msg.envelope?.subject || '';
-    const otpMatch = subj.match(/\b(\d{6})\b/) || raw.match(/(?<!#)\b(\d{6})\b/);
-    const linkMatch = raw.match(/https:\/\/[^\s"<>]+(verify|confirm|auth|callback)[^\s"<>]*/i);
-
-    return {
-      subject: subj,
-      from: msg.envelope?.from?.[0]?.address || '',
-      otpCode: otpMatch ? otpMatch[1] : null,
-      verifyLink: linkMatch ? linkMatch[0] : null,
-    };
-  } finally {
-    lock.release();
-    await client.logout();
-  }
-}
+const OPENAI_BASE_URL = (process.env.OPENAI_BASE_URL || '').replace(/\/+$/, '');
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'studiox-local';
+const DEFAULT_MODEL = process.env.STUDIOX_MODEL || 'qwen3-vl-4b';
 
 async function githubOmniFile(
   action: 'read' | 'write',
   filePath: string,
   newContent?: string,
   commitMessage?: string
-) {
-  const token = process.env.GITHUB_TOKEN?.replace(/[\r\n\s]+/g, '');
+): Promise<{ content: string; sha: string; commitUrl?: string }> {
+  const token = (process.env.GITHUB_TOKEN || '').trim();
   if (!token) {
     throw new Error('GITHUB_TOKEN is missing in Vercel.');
   }
 
   const cleanPath = filePath.replace(/^\/+/, '');
-  const ghHost = 'api.' + 'github' + '.com';
-  const apiUrl = `https://${ghHost}/repos/chukwujekwuabrahamthebest247-hash/omniagent-app/contents/${cleanPath}`;
+  const apiUrl = `https://github.com{GITHUB_OWNER}/${GITHUB_REPO}/contents/${cleanPath}?ref=${GITHUB_BRANCH}`;
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'StudioX-AutoFix',
-  };
+  const getRes = await fetch(apiUrl, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    },
+  });
 
-  const getRes = await fetch(apiUrl, { headers });
+  if (!getRes.ok) {
+    const errText = await getRes.text();
+    throw new Error(`GitHub read failed (${getRes.status}): ${errText}`);
+  }
+
   const fileData = await getRes.json();
+  const decodedContent = Buffer.from(fileData.content || '', 'base64').toString('utf8');
 
   if (action === 'read') {
-    if (!getRes.ok) throw new Error(fileData.message || `File not found: ${cleanPath}`);
-    const decoded = Buffer.from(fileData.content, 'base64').toString('utf8');
-    return { path: cleanPath, sha: fileData.sha, content: decoded };
+    return { content: decodedContent, sha: fileData.sha };
   }
 
-  const putRes = await fetch(apiUrl, {
+  const putUrl = `https://github.com{GITHUB_OWNER}/${GITHUB_REPO}/contents/${cleanPath}`;
+  const putRes = await fetch(putUrl, {
     method: 'PUT',
-    headers: { ...headers, 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    },
     body: JSON.stringify({
-      message: commitMessage || `Studio X Auto-Fix: update ${cleanPath}`,
+      message: commitMessage || `Studio X update: ${cleanPath}`,
       content: Buffer.from(newContent || '', 'utf8').toString('base64'),
-      ...(fileData?.sha ? { sha: fileData.sha } : {}),
+      sha: fileData.sha,
+      branch: GITHUB_BRANCH,
     }),
   });
-  const putData = await putRes.json();
-  if (!putRes.ok) throw new Error(putData.message || `Failed to commit ${cleanPath}`);
-  return { ok: true, commitUrl: putData.commit?.html_url };
-}
-async function callStudioXModel(
-  messages: Array<{ role: string; content: string | ContentPart[] }>,
-  temperature = 0.5
-) {
-  const baseUrl = process.env.OPENAI_BASE_URL?.trim().replace(/\/+$/, '');
-  if (!baseUrl) {
-    throw new Error('OPENAI_BASE_URL is missing in Vercel Environment Variables.');
+
+  if (!putRes.ok) {
+    const errText = await putRes.text();
+    throw new Error(`GitHub commit failed (${putRes.status}): ${errText}`);
   }
 
-  const response = await fetch(`${baseUrl}/chat/completions`, {
+  const putData = await putRes.json();
+  return {
+    content: newContent || '',
+    sha: putData.content?.sha || fileData.sha,
+    commitUrl: putData.commit?.html_url,
+  };
+}
+
+async function callStudioXModel(
+  messages: Array<{ role: string; content: string }>,
+  temperature = 0.2
+): Promise<string> {
+  if (!OPENAI_BASE_URL) {
+    throw new Error('OPENAI_BASE_URL is missing in Vercel.');
+  }
+
+  const endpoint = OPENAI_BASE_URL.endsWith('/v1')
+    ? `${OPENAI_BASE_URL}/chat/completions`
+    : `${OPENAI_BASE_URL}/v1/chat/completions`;
+
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${(process.env.OPENAI_API_KEY || 'sk-no-key-required').trim()}`,
-      'Bypass-Tunnel-Reminder': 'true',
+      Authorization: `Bearer ${OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
       model: DEFAULT_MODEL,
       messages,
       temperature,
-      max_tokens: 4096,
+      max_tokens: 2048,
     }),
   });
 
   if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Studio X AI server error (${response.status}): ${errText}`);
+    const errBody = await response.text();
+    throw new Error(`Studio X AI server error (${response.status}): ${errBody}`);
   }
 
   const data = await response.json();
-  return data?.choices?.[0]?.message?.content ?? '';
+  return data.choices?.[0]?.message?.content || '';
 }
 
-app.get('/api/gemini/status', (_req, res) => {
-  res.json({
-    configured: Boolean(process.env.OPENAI_BASE_URL?.trim()),
-    defaultModel: DEFAULT_MODEL,
-    gmailConfigured: Boolean(process.env.GMAIL_USER?.trim() && process.env.GMAIL_APP_PASSWORD?.trim()),
-    githubConfigured: Boolean(process.env.GITHUB_TOKEN?.trim()),
-    models: [
-      { id: DEFAULT_MODEL, name: 'Qwen3-VL 4B (Vision + Code + AutoFix)', badge: 'Active' },
-    ],
-  });
-});
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    return res.status(200).end();
+  }
 
-app.post('/api/gemini/chat', async (req, res) => {
+  if (req.method !== 'POST') {
+    return res.status(200).json({ ok: true, service: 'Studio X API' });
+  }
+
   try {
-    const { systemPrompt, messages, temperature } = req.body;
-    const lastMsg = Array.isArray(messages) ? messages[messages.length - 1] : null;
-    const lastText =
-      typeof lastMsg?.content === 'string'
-        ? lastMsg.content.trim()
-        : Array.isArray(lastMsg?.content)
-        ? lastMsg.content
-            .filter((i: any) => i.type === 'text')
-            .map((i: any) => i.text)
-            .join('\n')
-            .trim()
-        : '';
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
+    const incomingMessages: Array<{ role: string; content: string }> = Array.isArray(body.messages)
+      ? body.messages
+      : body.prompt
+      ? [{ role: 'user', content: String(body.prompt) }]
+      : [];
 
-    // 1. /otp -> Read latest Gmail verification code/link
-    if (/^\/otp\b/i.test(lastText)) {
-      const otp = await readLatestGmailOtp();
-      res.json({
-        text: `**Latest Gmail Verification Email**\n- **From:** ${otp.from}\n- **Subject:** ${otp.subject}\n- **OTP Code:** \`${otp.otpCode || 'None found'}\`\n- **Verify Link:** ${otp.verifyLink || 'None found'}`,
-        model: DEFAULT_MODEL,
-      });
-      return;
+    const lastMessage = incomingMessages[incomingMessages.length - 1];
+    const lastText = String(lastMessage?.content || '').trim();
+
+    if (!lastText) {
+      return res.status(400).json({ error: 'Empty prompt received.' });
     }
 
-    // 2. /read <path> -> Read file from omniagent-app
+    // 1. /read <path>
     const readMatch = lastText.match(/^\/read\s+(\S+)/i);
     if (readMatch) {
-      const file = await githubOmniFile('read', readMatch[1]);
-      res.json({
-        text: `### \`${file.path}\` (from \`omniagent-app\`)\n\`\`\`tsx\n${file.content}\n\`\`\``,
+      const filePath = readMatch[1];
+      const file = await githubOmniFile('read', filePath);
+      return res.json({
+        text: `📄 **\`${filePath}\`** (${file.content.split('\n').length} lines)\n\n\`\`\`tsx\n${file.content.slice(0, 6000)}\n\`\`\``,
         model: DEFAULT_MODEL,
       });
-      return;
     }
 
-    // 3. /fix <path> <instructions> -> Direct fast code fix
+    // 2. /fix <path> <instructions> -> Line-Range & Keyword Sliced Patch
     const fixMatch = lastText.match(/^\/fix\s+(\S+)\s+([\s\S]+)/i);
     if (fixMatch) {
       const [, filePath, instructions] = fixMatch;
       const existing = await githubOmniFile('read', filePath);
-      const fixedRaw = await callStudioXModel(
+      const lines = existing.content.split('\n');
+
+      let snippetToSend = existing.content;
+      const lineRangeMatch = instructions.match(/lines?\s+(\d+)\s*[-–to]+\s*(\d+)/i);
+
+      if (lineRangeMatch) {
+        const startLine = Math.max(0, parseInt(lineRangeMatch[1], 10) - 15);
+        const endLine = Math.min(lines.length, parseInt(lineRangeMatch[2], 10) + 15);
+        snippetToSend = lines.slice(startLine, endLine).join('\n');
+      } else if (existing.content.length > 9000) {
+        const stopWords = new Set(['lines', 'remove', 'replace', 'update', 'change', 'delete', 'button', 'continue', 'with', 'inside', 'where', 'calls']);
+        const keywords = (instructions.match(/[A-Za-z0-9_]{4,}/g) || []).filter(
+          (w) => !stopWords.has(w.toLowerCase())
+        );
+        let hitLine = lines.findIndex((l) =>
+          keywords.some((kw) => l.toLowerCase().includes(kw.toLowerCase()))
+        );
+        if (hitLine === -1) hitLine = Math.floor(lines.length / 2);
+        snippetToSend = lines
+          .slice(Math.max(0, hitLine - 50), Math.min(lines.length, hitLine + 90))
+          .join('\n');
+      }
+
+      const patchRaw = await callStudioXModel(
         [
           {
             role: 'system',
             content:
-              'You are an expert TypeScript/React engineer. Return ONLY the complete updated file code inside a single code block with no extra commentary.',
+              'You are an expert TypeScript/React engineer. Output ONLY a JSON object with two string keys: "search" (exact verbatim lines from the snippet to replace, including indentation) and "replace" (the updated lines). Do not output markdown or extra text.',
           },
           {
             role: 'user',
-            content: `File: ${filePath}\nInstructions: ${instructions}\n\nCurrent code:\n\`\`\`\n${existing.content}\n\`\`\``,
+            content: `File: ${filePath}\nInstructions: ${instructions}\n\nCode snippet:\n${snippetToSend}`,
           },
         ],
-        0.2
+        0.1
       );
 
-      const codeMatch = fixedRaw.match(/```[a-zA-Z]*\n([\s\(\S\)]*?)```/);
-      const cleanCode = (codeMatch ? codeMatch[1] : fixedRaw).trim();
+      const jsonMatch = patchRaw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        return res.status(400).json({ error: 'Model did not return valid patch JSON. Try narrower instructions.' });
+      }
+
+      const { search, replace } = JSON.parse(jsonMatch[0]);
+      if (!search || !existing.content.includes(search)) {
+        return res.status(400).json({ error: 'Could not match target lines in file. Check the line range.' });
+      }
+
+      const updatedCode = existing.content.replace(search, replace);
       const committed = await githubOmniFile(
         'write',
         filePath,
-        cleanCode,
-        `Studio X Auto-Fix: ${instructions.slice(0, 60)}`
+        updatedCode,
+        `Studio X Patch: ${instructions.slice(0, 60)}`
       );
 
-      res.json({
-        text: `✅ **Fixed & Committed \`${filePath}\` to \`omniagent-app\`!**\n- **Commit:** ${committed.commitUrl}\n- Vercel will auto-deploy \`omnilabs.name.ng\` in ~30 seconds.`,
+      return res.json({
+        text: `✅ **Patched & Committed \`${filePath}\` to \`${GITHUB_REPO}\`!**\n- **Commit:** ${committed.commitUrl}\n- Vercel will auto-deploy \`omnilabs.name.ng\` in ~30 seconds.`,
         model: DEFAULT_MODEL,
       });
-      return;
-    }
-    // 4. /agent OR natural bug-fix commands -> Launch Live Chrome Stream & Verified Auto-Fix
-    const agentMatch = lastText.match(/^\/agent\s+([\s\S]+)/i);
-    const naturalFixIntent =
-      !lastText.startsWith('/') &&
-      /\b(fix|repair|debug|isn't working|is not working|not working|broken)\b/i.test(lastText) &&
-      /\b(site|website|omnilabs|login|sign\s*in|sign\s*up|google|github|facebook|button|page|backend|frontend|feature|checkout|tier)\b/i.test(lastText);
-
-    if (agentMatch || naturalFixIntent) {
-      const taskGoal = (agentMatch ? agentMatch[1] : lastText).trim();
-      const sxToken = (process.env.STUDIOX_GITHUB_TOKEN || process.env.GITHUB_TOKEN)?.replace(/[\r\n\s]+/g, '');
-      if (!sxToken) {
-        res.status(500).json({ error: 'GITHUB_TOKEN is missing in Vercel Environment Variables.' });
-        return;
-      }
-
-      const ghHost = 'api.' + 'github' + '.com';
-      const dispatchUrl = `https://${ghHost}/repos/chukwujekwuabrahamthebest247-hash/studiox/actions/workflows/studio-x-server.yml/dispatches`;
-
-      const dispatchRes = await fetch(dispatchUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${sxToken}`,
-          Accept: 'application/vnd.github+json',
-          'Content-Type': 'application/json',
-          'User-Agent': 'StudioX-Agent-Launcher',
-        },
-        body: JSON.stringify({
-          ref: 'main',
-          inputs: {
-            target_url: 'https://omnilabs.name.ng',
-            task_prompt: `Identity: chukwujekwuabrahamthebest247@gmail.com. You MUST inspect the omniagent-app code using gh_read, commit the fix using gh_write, run reload_and_verify, and visually verify on Chrome before returning done. Task: ${taskGoal}`,
-            session_minutes: '60',
-          },
-        }),
-      });
-
-      if (!dispatchRes.ok) {
-        const errTxt = await dispatchRes.text();
-        res.status(dispatchRes.status).json({ error: `Failed to launch Live Chrome Agent: ${errTxt}` });
-        return;
-      }
-
-      const actionsUrl = 'https://' + 'github' + '.com/chukwujekwuabrahamthebest247-hash/studiox/actions';
-      res.json({
-        text: `🛠️ **Live Chrome Vision & Verified Auto-Fix Started!**\n- **Mission:** ${taskGoal}\n- **1. Watch Live Stream & Progress:** [Open Studio X Actions Runner](${actionsUrl}) -> tap the top running job -> tap the \`trycloudflare.com\` stream link (ready ~2 mins after launch).\n- **2. Automatic Verification:** \`Qwen3-VL-4B\` will inspect \`omniagent-app\`, commit the fix, wait for Vercel deploy, hard-reload Chrome, and verify the live screen before finishing.`,
-        model: DEFAULT_MODEL,
-      });
-      return;
     }
 
-    // 5. Normal Vision + Code Chat
-    const formatted: Array<{ role: string; content: string | ContentPart[] }> = [];
-    if (systemPrompt?.trim()) {
-      formatted.push({ role: 'system', content: systemPrompt.trim() });
-    }
-
-    for (const msg of messages || []) {
-      if (typeof msg.content === 'string') {
-        if (msg.content.trim()) formatted.push({ role: msg.role, content: msg.content });
-      } else if (Array.isArray(msg.content)) {
-        const parts: ContentPart[] = [];
-        for (const item of msg.content) {
-          if (item.type === 'text' && item.text?.trim()) parts.push({ type: 'text', text: item.text });
-          else if (item.type === 'image_url' && item.image_url?.url)
-            parts.push({ type: 'image_url', image_url: { url: item.image_url.url } });
-        }
-        if (parts.length > 0) formatted.push({ role: msg.role, content: parts });
-      }
-    }
-
-    const text = await callStudioXModel(formatted, typeof temperature === 'number' ? temperature : 0.6);
-    if (!text.trim()) {
-      res.status(502).json({ error: 'Studio X AI model returned an empty response.' });
-      return;
-    }
-
-    res.json({ text, model: DEFAULT_MODEL });
+    // 3. Normal chat
+    const reply = await callStudioXModel(incomingMessages, 0.3);
+    return res.json({ text: reply, model: DEFAULT_MODEL });
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Studio X server error.' });
+    return res.status(500).json({ error: err?.message || 'Studio X internal error.' });
   }
-});
-
-export default app;
+}
